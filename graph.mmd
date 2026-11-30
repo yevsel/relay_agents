@@ -1,0 +1,27 @@
+flowchart TD
+    START([START]) --> CLASSIFY["classify (intent classifier)<br/>faq | greeting | out_of_scope"]
+    CLASSIFY -- "intent = faq" --> AGENT["agent (ReAct LLM with tools)"]
+    CLASSIFY -- "intent = greeting" --> GREET["greet (friendly reply)"]
+    CLASSIFY -- "intent = out_of_scope" --> DECLINE["decline (polite refusal)"]
+
+    AGENT -- "tool_calls present" --> TOOLS["tools: search_faq (pgvector RAG retriever)"]
+    TOOLS --> AGENT
+    AGENT -- "no tool_calls" --> ENDNODE([END])
+
+    GREET --> ENDNODE
+    DECLINE --> ENDNODE
+
+    subgraph State
+        S["AgentState: messages + intent"]
+    end
+
+    subgraph Persistence
+        CP["Postgres checkpointer (thread_id = chat_id)"]
+    end
+
+    subgraph RAG
+        VS["pgvector collection (FAQ chunks)"]
+    end
+
+    TOOLS -. "top-k similarity search" .-> VS
+    CP -. "save/restore" .-> State
