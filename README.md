@@ -1,4 +1,4 @@
-# Support Bot SaaS
+# Relay Agents
 
 Multi-tenant SaaS: business owners connect their Telegram bot, upload docs, and get a
 RAG-powered support agent serving their customers.

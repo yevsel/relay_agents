@@ -112,7 +112,7 @@ async def lifespan(app: FastAPI):
             await close_vector_store()
 
 
-app = FastAPI(title="Support Bot SaaS", lifespan=lifespan)
+app = FastAPI(title="Relay Agents", lifespan=lifespan)
 
 
 # ---------- Health ----------

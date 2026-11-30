@@ -335,14 +335,14 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_serves_built_frontend_and_preserves_api_404s(self):
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp)
-            (dist / "index.html").write_text("<html><body>Support Bot SaaS</body></html>", encoding="utf-8")
+            (dist / "index.html").write_text("<html><body>Relay Agents</body></html>", encoding="utf-8")
             (dist / "assets").mkdir()
             (dist / "assets" / "app.js").write_text("console.log('ok')", encoding="utf-8")
 
             with patch.dict("os.environ", {"FRONTEND_DIST": str(dist)}):
                 root_res = await self.client.get("/")
                 self.assertEqual(root_res.status_code, 200)
-                self.assertIn("Support Bot SaaS", root_res.text)
+                self.assertIn("Relay Agents", root_res.text)
 
                 asset_res = await self.client.get("/assets/app.js")
                 self.assertEqual(asset_res.status_code, 200)
@@ -350,7 +350,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
 
                 spa_res = await self.client.get("/dashboard/bots")
                 self.assertEqual(spa_res.status_code, 200)
-                self.assertIn("Support Bot SaaS", spa_res.text)
+                self.assertIn("Relay Agents", spa_res.text)
 
                 missing_api = await self.client.get(f"/tenants/{uuid.uuid4()}")
                 self.assertEqual(missing_api.status_code, 404)

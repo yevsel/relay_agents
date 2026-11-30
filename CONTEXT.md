@@ -1,4 +1,4 @@
-# Project: Multi-tenant Telegram Support Bot SaaS
+# Project: Relay Agents
 
 ## What it is
 A SaaS where business owners sign up on a website, connect their own Telegram bot,
@@ -25,7 +25,7 @@ customers on Telegram. One shared deployment serves many isolated tenants.
 - API auth: `POST /tenants` issues a per-tenant `api_key` (stored hashed as `api_key_hash`); `GET /tenants/{id}` and `POST /tenants/{id}/docs` require `Authorization: Bearer <api_key>` or `X-API-Key`.
 - Bot tokens: stored per tenant (encrypt at rest in production).
 
-## Backend (`/Users/yevsel/Desktop/projects/bots/backend`)
+## Backend (`/Users/yevsel/Desktop/projects/relay_agents/backend`)
 - `app/main.py` — entrypoint. Polling mode when `WEBHOOK_URL` and `SAAS_MODE` are empty; FastAPI server mode when either is set.
 - `app/api.py` — FastAPI routes: `/health`, `POST /tenants`, `GET /tenants/{id}`,
   `POST /tenants/{id}/docs`, `POST /tenants/{id}/docs/{doc_id}/reingest`,
@@ -40,7 +40,7 @@ customers on Telegram. One shared deployment serves many isolated tenants.
 - `app/bot.py` — Telegram handlers and shared reply/chunking helpers.
 - `docker-compose.yml` — pgvector Postgres + app.
 
-## Frontend (`/Users/yevsel/Desktop/projects/bots/frontend`)
+## Frontend (`/Users/yevsel/Desktop/projects/relay_agents/frontend`)
 React + Vite dashboard (`App.jsx`, `api.js`): connect a Telegram bot token, upload `.txt`/`.md`/`.pdf` docs, add public webpages for scraping and RAG ingestion, connect Gmail, view source statuses, and refresh tenant status.
 
 ## Key decisions
@@ -48,5 +48,5 @@ React + Vite dashboard (`App.jsx`, `api.js`): connect a Telegram bot token, uplo
 - Groq has no embeddings API, so embeddings use Ollama (free, local) or OpenAI.
 - Switching embedding providers requires re-ingestion (vector dimensions must match).
 
-## Tests (`/Users/yevsel/Desktop/projects/bots/tests`)
+## Tests (`/Users/yevsel/Desktop/projects/relay_agents/tests`)
 Unit and API tests covering LangGraph routing, RAG ingestion, entrypoint modes, and FastAPI tenant/webhook endpoints (run with `python -m unittest discover -s tests`).
