@@ -39,6 +39,26 @@ services:
     volumes:
       - ./backend/docs:/app/docs
 
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: dev
+    environment:
+      VITE_KEYCLOAK_URL: ${VITE_KEYCLOAK_URL:-http://localhost:8081}
+      VITE_KEYCLOAK_REALM: ${VITE_KEYCLOAK_REALM:-relay}
+      VITE_KEYCLOAK_CLIENT_ID: ${VITE_KEYCLOAK_CLIENT_ID:-relay-frontend}
+      VITE_PROXY_TARGET: http://backend:8000
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
+    volumes:
+      - ./frontend:/app
+      - frontend_node_modules:/app/node_modules
+    ports:
+      - "${FRONTEND_PORT:-5173}:5173"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
   ingest:
     build:
       context: .
@@ -85,3 +105,4 @@ services:
 
 volumes:
   pgdata:
+  frontend_node_modules:

@@ -13,9 +13,18 @@ docker-compose.yml  shared Postgres + backend (with bundled frontend)
 ## Run everything (Docker)
 ```bash
 # edit backend/.env
-POSTGRES_PORT=5433 HOST_PORT=8080 docker compose up -d --build
+POSTGRES_PORT=5433 HOST_PORT=8080 FRONTEND_PORT=5173 docker compose up -d --build
 ```
-Then open `http://localhost:8080` for the dashboard and API.
+This starts Postgres/pgvector, Redis, Keycloak, the backend, and the frontend.
+
+- Dashboard with hot reload: `http://localhost:5173`
+- Production build served by the backend: `http://localhost:8080`
+- API: `http://localhost:8080`
+- Keycloak: `http://localhost:8081`
+
+The frontend container runs Vite and proxies `/api` to the backend over the Compose
+network. `frontend/dist` is still built into the backend image, so `8080` works as a
+single-service production endpoint.
 
 ## Gmail inbox monitoring
 
