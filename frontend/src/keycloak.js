@@ -9,8 +9,9 @@ const keycloak = new Keycloak({
 export default keycloak
 export function initKeycloak() {
   return keycloak.init({
-    onLoad: 'login-required',
+    onLoad: 'check-sso',
     pkceMethod: 'S256',
     checkLoginIframe: false,
+    silentCheckSsoRedirectUri: `${window.location.origin}/silent-check-sso.html`,
   })
 }

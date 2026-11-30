@@ -486,13 +486,16 @@ async def list_my_tenants(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="login required")
     email = email_from_request(request)
     async with SessionLocal() as session:
-        conditions = [Tenant.owner_id == owner_id, Tenant.owner_id.is_(None)]
-        from sqlalchemy import or_
+        from sqlalchemy import and_, or_
+
+        conditions = [Tenant.owner_id == owner_id]
+        if email:
+            conditions.append(and_(Tenant.owner_id.is_(None), Tenant.email == email))
         result = await session.execute(
             select(Tenant).where(or_(*conditions))
         )
         tenants = result.scalars().all()
-        # backfill owner_id for matched-by-email tenants
+        # Backfill owner_id only for ownerless tenants that match the caller's email.
         for t in tenants:
             if t.owner_id is None:
                 t.owner_id = owner_id
@@ -519,6 +522,11 @@ async def rotate_api_key(tenant_id: uuid.UUID, request: Request) -> dict:
         tenant = await session.get(Tenant, tenant_id)
         if not tenant:
             raise HTTPException(status_code=404, detail="tenant not found")
+        if tenant.owner_id and owner_id and tenant.owner_id != owner_id:
+            raise HTTPException(status_code=403, detail="not your workspace")
+        if tenant.owner_id is None and owner_id:
+            tenant.owner_id = owner_id
+            await session.commit()
         if owner_id and tenant.owner_id and tenant.owner_id != owner_id:
             raise HTTPException(status_code=403, detail="not your tenant")
     api_key, api_key_hash = generate_api_key()

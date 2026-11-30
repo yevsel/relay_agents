@@ -82,3 +82,28 @@ Scale: 32/22/18 headings, 15 body, 14 controls, 13 meta, 12.5 minimum. Nothing b
 Small hand-picked inline SVG set, one stroke weight. The brand mark is two relay
 chevrons (`»`) — messages passed along — not a sparkle. Unicode glyphs used as icons
 were removed. External-link arrows appear only on links that leave the app.
+
+## Public homepage
+
+The homepage at `/` has one job: explain the product and send the right person to
+**Start setup** (registration) or **Sign in**. The dashboard lives at `/app` and is
+not the homepage.
+
+- One H1 and one primary action. No second headline, no eyebrow, no "AI-powered"
+  copy, no logo bar, no invented testimonials.
+- The product moment is a clearly labelled example Telegram conversation, not a
+  device mockup. The caption names where the answers come from.
+- The page follows the real product story: what it answers from (documents and
+  public pages), the two setup steps, then how each workspace stays separate.
+  There is no pricing and no FAQ invented to fill a template.
+- Sections alternate between a text column and a content column; source types are
+  a definition list rather than identical feature cards. Only the setup steps carry
+  large numerals.
+- The clay accent marks the example label. Green stays on actions and completed
+  states. No gradient, glow, grid texture, or decorative status dot.
+- Auth is optional on `/`. Keycloak `check-sso` runs in a hidden iframe with a
+  local `silent-check-sso.html`, so a signed-in visitor sees **Open dashboard**
+  without a redirect and a logged-out visitor simply reads the page.
+- Below 900px the nav keeps the brand and the auth action; the two anchor links
+  drop rather than becoming a hamburger menu. The hero stacks, the chat example
+  goes full width, and source rows become one column.
