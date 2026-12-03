@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import DOCS_DIR
 from app.models import Bot, Document, Tenant
+from app.security import encrypt_telegram_token, telegram_token_fingerprint
 
 
 def collection_name(tenant_id: uuid.UUID) -> str:
@@ -84,7 +85,13 @@ async def register_bot(
     username: str | None = None,
     secret: str | None = None,
 ) -> Bot:
-    bot = Bot(tenant_id=tenant_id, telegram_token=token, bot_username=username, webhook_secret=secret)
+    bot = Bot(
+        tenant_id=tenant_id,
+        telegram_token=encrypt_telegram_token(token),
+        telegram_token_fingerprint=telegram_token_fingerprint(token),
+        bot_username=username,
+        webhook_secret=secret,
+    )
     session.add(bot)
     await session.commit()
     await session.refresh(bot)
@@ -96,6 +103,13 @@ async def get_bot(session: AsyncSession, bot_id: uuid.UUID) -> Bot | None:
 
 
 async def get_bot_by_token(session: AsyncSession, token: str) -> Bot | None:
+    result = await session.execute(
+        select(Bot).where(Bot.telegram_token_fingerprint == telegram_token_fingerprint(token))
+    )
+    bot = result.scalar_one_or_none()
+    if bot:
+        return bot
+    # Compatibility for rows created before token encryption/fingerprints.
     result = await session.execute(select(Bot).where(Bot.telegram_token == token))
     return result.scalar_one_or_none()
 

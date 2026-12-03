@@ -31,5 +31,11 @@ async def init_db() -> None:
                 text("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS owner_id VARCHAR(255)")
             )
             await conn.execute(
+                text("ALTER TABLE bots ADD COLUMN IF NOT EXISTS telegram_token_fingerprint VARCHAR(64)")
+            )
+            await conn.execute(
+                text("CREATE UNIQUE INDEX IF NOT EXISTS uq_bots_telegram_token_fingerprint ON bots (telegram_token_fingerprint)")
+            )
+            await conn.execute(
                 text("CREATE UNIQUE INDEX IF NOT EXISTS uq_documents_tenant_source_url ON documents (tenant_id, source_url)")
             )

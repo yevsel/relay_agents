@@ -8,7 +8,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import APIRouter, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
@@ -19,10 +19,11 @@ from starlette.middleware.cors import CORSMiddleware
 
 from app.bot import START_MESSAGE, chunk_text, extract_reply
 from app.db import SessionLocal, init_db
-from app.models import Bot as BotModel, Document, Tenant
+from app.models import Bot as BotModel, Document, Tenant, TelegramUpdate
 from app.rag.ingest import SUPPORTED_EXTENSIONS, ingest_documents, ingest_file, load_webpage
 from app.rag.vector_store import close_vector_store, delete_vectors_for_document, get_vector_store
 from app.auth import email_from_request, owner_from_request
+from app.security import decrypt_telegram_token, encrypt_telegram_token, telegram_token_fingerprint
 from app.tenants import (
     collection_name,
     generate_api_key,
@@ -132,6 +133,10 @@ async def create_tenant_endpoint(payload: CreateTenantRequest, request: Request)
     token = payload.telegram_token.strip()
     if not name or not token:
         raise HTTPException(status_code=400, detail="name and telegram_token required")
+    try:
+        encrypted_token = encrypt_telegram_token(token)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     owner_id = owner_from_request(request)
 
     async with SessionLocal() as session:
@@ -156,7 +161,8 @@ async def create_tenant_endpoint(payload: CreateTenantRequest, request: Request)
         await session.flush()
         bot_row = BotModel(
             tenant_id=tenant.id,
-            telegram_token=token,
+            telegram_token=encrypted_token,
+            telegram_token_fingerprint=telegram_token_fingerprint(token),
             bot_username=me.username,
             webhook_secret=secret,
         )
@@ -508,7 +514,6 @@ async def list_my_tenants(request: Request) -> dict:
                 "tenant_id": str(t.id),
                 "name": t.name,
                 "email": t.email,
-                "api_key_hash": t.api_key_hash,
                 "bots": [{"id": str(b.id), "username": b.bot_username} for b in bots],
                 "documents": [{"id": str(d.id), "filename": d.filename, "status": d.status, "chunks_count": d.chunks_count} for d in docs],
             })
@@ -544,65 +549,104 @@ app.include_router(tenants_router)
 
 
 # ---------- Webhooks ----------
-async def _handle_bot_webhook(bot_row: BotModel, request: Request, check_secret: bool = True) -> Response:
-    if check_secret and bot_row.webhook_secret:
+async def _process_bot_update(bot_row: BotModel, data: dict, record_id: uuid.UUID) -> None:
+    outcome = "processed"
+    try:
+        tg_bot = Bot(token=decrypt_telegram_token(bot_row.telegram_token))
+        update = Update.de_json(data, tg_bot)
+        if not update or not update.message or not update.message.text or not update.effective_chat:
+            return
+
+        chat_id = update.effective_chat.id
+        text = update.message.text
+        if text.strip().split()[0].split("@")[0] == "/start":
+            await tg_bot.send_message(chat_id=chat_id, text=START_MESSAGE)
+            return
+
+        tenant_id = bot_row.tenant_id
+        graph = await _build_graph_for_tenant(tenant_id)
+        thread_id = f"{tenant_id}:{chat_id}"
+        try:
+            await tg_bot.send_chat_action(chat_id=chat_id, action="typing")
+        except Exception:  # noqa: BLE001
+            pass
+
+        try:
+            from langchain_core.messages import HumanMessage
+
+            result = await graph.ainvoke(
+                {"messages": [HumanMessage(content=text)]},
+                config={"configurable": {"thread_id": thread_id}},
+            )
+            reply = extract_reply(result)
+        except Exception:  # noqa: BLE001
+            logger.exception("Webhook graph invocation failed for bot %s", bot_row.id)
+            reply = "Sorry, something went wrong while processing your request. Please try again."
+
+        for chunk in chunk_text(reply):
+            await tg_bot.send_message(chat_id=chat_id, text=chunk)
+    except Exception:
+        outcome = "failed"
+        raise
+    finally:
+        async with SessionLocal() as session:
+            update_record = await session.get(TelegramUpdate, record_id)
+            if update_record:
+                update_record.status = outcome
+                await session.commit()
+
+
+async def _schedule_bot_webhook(
+    bot_row: BotModel,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    check_secret: bool = True,
+) -> Response:
+    if check_secret and not bot_row.webhook_secret:
+        logger.error("Bot %s has no Telegram webhook secret configured", bot_row.id)
+        raise HTTPException(status_code=503, detail="webhook secret is not configured")
+    if check_secret:
         header_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
         if not hmac.compare_digest(header_secret, bot_row.webhook_secret):
             raise HTTPException(status_code=403, detail="bad secret")
 
     data = await request.json()
-    tg_bot = Bot(token=bot_row.telegram_token)
-    update = Update.de_json(data, tg_bot)
-
-    if not update or not update.message or not update.message.text or not update.effective_chat:
-        return Response(status_code=200)
-
-    chat_id = update.effective_chat.id
-    text = update.message.text
-
-    if text.strip().split()[0].split("@")[0] == "/start":
-        await tg_bot.send_message(chat_id=chat_id, text=START_MESSAGE)
-        return Response(status_code=200)
-
-    tenant_id = bot_row.tenant_id
-    graph = await _build_graph_for_tenant(tenant_id)
-    thread_id = f"{tenant_id}:{chat_id}"
-
     try:
-        await tg_bot.send_chat_action(chat_id=chat_id, action="typing")
-    except Exception:  # noqa: BLE001
-        pass
+        update_id = int(data["update_id"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="missing or invalid update_id")
 
-    try:
-        from langchain_core.messages import HumanMessage
+    record = TelegramUpdate(bot_id=bot_row.id, update_id=update_id, status="queued")
+    async with SessionLocal() as session:
+        session.add(record)
+        try:
+            await session.commit()
+        except IntegrityError:
+            await session.rollback()
+            # Telegram retries are acknowledged without processing the update twice.
+            return Response(status_code=200)
+        await session.refresh(record)
 
-        result = await graph.ainvoke(
-            {"messages": [HumanMessage(content=text)]},
-            config={"configurable": {"thread_id": thread_id}},
-        )
-        reply = extract_reply(result)
-    except Exception:  # noqa: BLE001
-        logger.exception("Webhook graph invocation failed for bot %s", bot_row.id)
-        reply = "Sorry, something went wrong while processing your request. Please try again."
-
-    for chunk in chunk_text(reply):
-        await tg_bot.send_message(chat_id=chat_id, text=chunk)
-
+    background_tasks.add_task(_process_bot_update, bot_row, data, record.id)
     return Response(status_code=200)
 
 
 @app.post(f"{WEBHOOK_PATH}/{{bot_id}}")
-async def tenant_webhook(bot_id: uuid.UUID, request: Request) -> Response:
+async def tenant_webhook(
+    bot_id: uuid.UUID,
+    request: Request,
+    background_tasks: BackgroundTasks,
+) -> Response:
     async with SessionLocal() as session:
         bot_row = await get_bot(session, bot_id)
     if not bot_row:
         raise HTTPException(status_code=404, detail="bot not found")
-    return await _handle_bot_webhook(bot_row, request, check_secret=True)
+    return await _schedule_bot_webhook(bot_row, request, background_tasks, check_secret=True)
 
 
 # ---------- Legacy single-webhook (back-compat) ----------
 @app.post(WEBHOOK_PATH)
-async def legacy_webhook(request: Request) -> Response:
+async def legacy_webhook(request: Request, background_tasks: BackgroundTasks) -> Response:
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not token:
         raise HTTPException(status_code=400, detail="no bot configured")
@@ -618,7 +662,7 @@ async def legacy_webhook(request: Request) -> Response:
         header_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
         if not hmac.compare_digest(header_secret, expected_secret):
             raise HTTPException(status_code=403, detail="bad secret")
-    return await _handle_bot_webhook(bot_row, request, check_secret=False)
+    return await _schedule_bot_webhook(bot_row, request, background_tasks, check_secret=False)
 
 
 # ---------- Frontend (built React SPA) ----------
