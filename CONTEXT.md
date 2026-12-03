@@ -13,11 +13,12 @@ customers on Telegram. One shared deployment serves many isolated tenants.
 4. Owner uploads docs (txt/md/pdf).
 5. Backend chunks, embeds, and stores them in that tenant's own pgvector collection.
 6. A customer messages the bot on Telegram.
-7. Telegram POSTs the update to `/webhook/{bot_id}`.
-8. FastAPI looks up the bot → tenant → tenant's compiled LangGraph.
-9. Graph: intent classifier → (faq → ReAct agent ↔ `search_faq` retriever) / greeting / decline.
-10. Answer is sent back through the Telegram API.
-11. Conversation memory is persisted per `(tenant_id, chat_id)` in a Postgres checkpointer.
+7. Telegram POSTs the update to `/webhook/{bot_id}`. FastAPI checks the per-bot secret, stores the update payload under a unique `(bot_id, update_id)`, and returns 200.
+8. A Postgres-backed worker claims queued updates with row locks, retries failures, and reclaims expired processing leases.
+9. The worker looks up the bot → tenant → tenant's compiled LangGraph.
+10. Graph: intent classifier → (faq → ReAct agent ↔ `search_faq` retriever) / greeting / decline. FAQ retrieval blends cosine vector similarity with PostgreSQL full-text search at `HYBRID_ALPHA=0.5` by default.
+11. Answer is sent back through the Telegram API.
+12. Conversation memory is persisted per `(tenant_id, chat_id)` in a Postgres checkpointer.
 
 ## Isolation model
 - Vector store: one pgvector collection per tenant, named `faq_<tenant_hex>`.
@@ -27,7 +28,7 @@ customers on Telegram. One shared deployment serves many isolated tenants.
 
 ## Backend (`/Users/yevsel/Desktop/projects/relay_agents/backend`)
 - `app/main.py` — entrypoint. Polling mode when `WEBHOOK_URL` and `SAAS_MODE` are empty; FastAPI server mode when either is set.
-- `app/api.py` — FastAPI routes: `/health`, `POST /tenants`, `GET /tenants/{id}`,
+- `app/api.py` — FastAPI routes and the Postgres-backed Telegram update worker: `/health`, `POST /tenants`, `GET /tenants/{id}`,
   `POST /tenants/{id}/docs`, `POST /tenants/{id}/docs/{doc_id}/reingest`,
   `DELETE /tenants/{id}/docs/{doc_id}`, `POST /tenants/{id}/webpages`,
   `POST /webhook/{bot_id}`, `POST /webhook`, plus static serving of the built React SPA (`frontend_dist` / `frontend/dist`) at `/`.
@@ -36,7 +37,7 @@ customers on Telegram. One shared deployment serves many isolated tenants.
 - `app/tenants.py` — tenant/bot/document helpers, API key hashing/verification, and collection-name helper.
 - `app/llm.py` — provider factories. Chat: Groq or OpenAI. Embeddings: Ollama or OpenAI.
 - `app/graph/` — LangGraph agent: classifier node → ReAct loop → retriever tool.
-- `app/rag/` — tenant-aware pgvector store and single-file/directory ingestion.
+- `app/rag/` — tenant-aware pgvector store, 50/50 vector/full-text retrieval by default, and single-file/directory ingestion.
 - `app/bot.py` — Telegram handlers and shared reply/chunking helpers.
 - `docker-compose.yml` — pgvector Postgres + app.
 

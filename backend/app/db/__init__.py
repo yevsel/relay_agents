@@ -37,5 +37,23 @@ async def init_db() -> None:
                 text("CREATE UNIQUE INDEX IF NOT EXISTS uq_bots_telegram_token_fingerprint ON bots (telegram_token_fingerprint)")
             )
             await conn.execute(
+                text("ALTER TABLE telegram_updates ADD COLUMN IF NOT EXISTS payload JSONB")
+            )
+            await conn.execute(
+                text("ALTER TABLE telegram_updates ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0")
+            )
+            await conn.execute(
+                text("ALTER TABLE telegram_updates ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ")
+            )
+            await conn.execute(
+                text("ALTER TABLE telegram_updates ADD COLUMN IF NOT EXISTS last_error TEXT")
+            )
+            await conn.execute(
+                text("CREATE INDEX IF NOT EXISTS ix_telegram_updates_queue ON telegram_updates (status, created_at)")
+            )
+            await conn.execute(
+                text("UPDATE telegram_updates SET status = 'failed', last_error = 'Update payload was not persisted' WHERE payload IS NULL AND status IN ('queued', 'processing')")
+            )
+            await conn.execute(
                 text("CREATE UNIQUE INDEX IF NOT EXISTS uq_documents_tenant_source_url ON documents (tenant_id, source_url)")
             )

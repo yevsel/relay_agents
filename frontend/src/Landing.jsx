@@ -13,29 +13,49 @@ function Wordmark({ className = '' }) {
   )
 }
 
-function ExampleChat() {
+function RelayDemo() {
   return (
-    <figure className="example">
+    <figure className="example relay-demo">
       <figcaption className="example-label">
         <span aria-hidden="true" />
-        Example conversation
+        From your menu to Telegram
       </figcaption>
-      <div className="chat-card">
-        <div className="chat-head">
-          <span className="chat-avatar" aria-hidden="true">GG</span>
-          <span className="chat-who">
-            <strong>Good Ground Coffee</strong>
-            <small>Telegram bot</small>
-          </span>
-        </div>
-        <div className="chat-body">
-          <p className="msg in">Do you have oat milk?</p>
-          <p className="msg out">Yes. Oat milk works in any drink, and it’s 50p extra.</p>
-          <p className="msg in">What time do you close on Sunday?</p>
-          <p className="msg out">We close at 4pm on Sunday. Last food orders are at 3:30pm.</p>
+      <div className="relay-scene">
+        <article className="source-sheet" aria-label="Example source: Sunday opening hours">
+          <div className="source-sheet-head">
+            <span className="source-file-mark" aria-hidden="true"><Icon name="book" /></span>
+            <span>
+              <strong>Opening hours</strong>
+              <small>menu.pdf</small>
+            </span>
+          </div>
+          <div className="source-detail">
+            <small>Sunday</small>
+            <strong>10 am – 4 pm</strong>
+          </div>
+          <div className="source-detail">
+            <small>Last food orders</small>
+            <strong>3:30 pm</strong>
+          </div>
+        </article>
+
+        <span className="relay-handoff" aria-hidden="true"><Icon name="relay" /></span>
+
+        <div className="chat-card">
+          <div className="chat-head">
+            <span className="chat-avatar" aria-hidden="true">GG</span>
+            <span className="chat-who">
+              <strong>Good Ground Coffee</strong>
+              <small>Telegram bot</small>
+            </span>
+          </div>
+          <div className="chat-body">
+            <p className="msg in">What time do you close on Sunday?</p>
+            <p className="msg out">We close at 4 pm on Sunday. Last food orders are at 3:30 pm.</p>
+          </div>
         </div>
       </div>
-      <p className="example-note">Example replies drawn from the menu and opening hours in the knowledge base.</p>
+      <p className="example-note">A customer asks. Relay answers from the hours in your menu.</p>
     </figure>
   )
 }
@@ -109,7 +129,7 @@ export default function Landing({ keycloak }) {
             {authError && <p className="auth-error" role="alert">{authError}</p>}
           </div>
 
-          <ExampleChat />
+          <RelayDemo />
         </section>
 
         <section className="landing-section" id="sources" aria-labelledby="sources-title">

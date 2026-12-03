@@ -1,6 +1,7 @@
 """Retriever tool factory backed by the FAQ vector store."""
 
 from app.config import RETRIEVAL_K
+from app.rag.vector_store import hybrid_search
 from langchain_core.tools import tool
 
 
@@ -12,7 +13,7 @@ def make_retriever_tool(vector_store):
         """Search the company FAQ/knowledge base for information relevant to the
         user's question. Use this before answering any factual question."""
         try:
-            docs = await vector_store.asimilarity_search(query, k=k)
+            docs = await hybrid_search(vector_store, query, k=k)
         except Exception as exc:  # noqa: BLE001
             return f"Error searching FAQ: {exc}"
         if not docs:

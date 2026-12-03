@@ -1,17 +1,19 @@
 """FastAPI app: health, tenant management, doc upload, and Telegram webhooks."""
 
+import asyncio
 import hmac
 import logging
 import os
 import secrets
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from telegram import Bot, Update
 from starlette.concurrency import run_in_threadpool
@@ -103,11 +105,16 @@ async def lifespan(app: FastAPI):
     async with AsyncPostgresSaver.from_conn_string(DATABASE_URL) as checkpointer:
         await checkpointer.setup()
         set_checkpointer(checkpointer)
-        import asyncio
+        update_worker = asyncio.create_task(_telegram_update_worker())
 
         try:
             yield
         finally:
+            update_worker.cancel()
+            try:
+                await update_worker
+            except asyncio.CancelledError:
+                pass
             set_checkpointer(None)
             _graph_cache.clear()
             await close_vector_store()
@@ -551,6 +558,7 @@ app.include_router(tenants_router)
 # ---------- Webhooks ----------
 async def _process_bot_update(bot_row: BotModel, data: dict, record_id: uuid.UUID) -> None:
     outcome = "processed"
+    last_error = None
     try:
         tg_bot = Bot(token=decrypt_telegram_token(bot_row.telegram_token))
         update = Update.de_json(data, tg_bot)
@@ -585,21 +593,104 @@ async def _process_bot_update(bot_row: BotModel, data: dict, record_id: uuid.UUI
 
         for chunk in chunk_text(reply):
             await tg_bot.send_message(chat_id=chat_id, text=chunk)
-    except Exception:
+    except asyncio.CancelledError:
         outcome = "failed"
+        last_error = "Worker stopped during update processing"
+        raise
+    except Exception as exc:
+        outcome = "failed"
+        last_error = str(exc)[:2000]
         raise
     finally:
         async with SessionLocal() as session:
             update_record = await session.get(TelegramUpdate, record_id)
             if update_record:
                 update_record.status = outcome
+                update_record.last_error = last_error
+                if outcome == "processed":
+                    update_record.payload = None
                 await session.commit()
+
+
+async def _claim_telegram_update() -> tuple[uuid.UUID, uuid.UUID, dict] | None:
+    """Lease one durable webhook job, reclaiming work abandoned by a dead process."""
+    now = datetime.now(timezone.utc)
+    max_attempts = 5
+    lease_expired = now - timedelta(minutes=5)
+    retry_after = now - timedelta(seconds=30)
+
+    async with SessionLocal() as session:
+        await session.execute(
+            update(TelegramUpdate)
+            .where(
+                TelegramUpdate.status == "processing",
+                TelegramUpdate.attempts >= max_attempts,
+                TelegramUpdate.claimed_at <= lease_expired,
+            )
+            .values(status="failed", last_error="Worker lease expired after retry limit")
+        )
+        result = await session.execute(
+            select(TelegramUpdate)
+            .where(
+                or_(
+                    TelegramUpdate.status == "queued",
+                    and_(
+                        TelegramUpdate.status == "failed",
+                        TelegramUpdate.attempts < max_attempts,
+                        TelegramUpdate.claimed_at <= retry_after,
+                    ),
+                    and_(
+                        TelegramUpdate.status == "processing",
+                        TelegramUpdate.attempts < max_attempts,
+                        TelegramUpdate.claimed_at <= lease_expired,
+                    ),
+                )
+            )
+            .order_by(TelegramUpdate.created_at)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+        )
+        record = result.scalar_one_or_none()
+        if not record:
+            await session.commit()
+            return None
+        record.status = "processing"
+        record.claimed_at = now
+        record.attempts += 1
+        await session.commit()
+        return record.id, record.bot_id, record.payload
+
+
+async def _telegram_update_worker() -> None:
+    """Process webhook records from Postgres so accepted work survives restarts."""
+    while True:
+        try:
+            job = await _claim_telegram_update()
+            if job is None:
+                await asyncio.sleep(1)
+                continue
+            record_id, bot_id, payload = job
+            async with SessionLocal() as session:
+                bot_row = await session.get(BotModel, bot_id)
+            if not bot_row or not payload:
+                async with SessionLocal() as session:
+                    record = await session.get(TelegramUpdate, record_id)
+                    if record:
+                        record.status = "failed"
+                        record.last_error = "Bot or update payload is unavailable"
+                        await session.commit()
+                continue
+            await _process_bot_update(bot_row, payload, record_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Telegram update worker failed")
+            await asyncio.sleep(1)
 
 
 async def _schedule_bot_webhook(
     bot_row: BotModel,
     request: Request,
-    background_tasks: BackgroundTasks,
     check_secret: bool = True,
 ) -> Response:
     if check_secret and not bot_row.webhook_secret:
@@ -616,7 +707,12 @@ async def _schedule_bot_webhook(
     except (KeyError, TypeError, ValueError):
         raise HTTPException(status_code=400, detail="missing or invalid update_id")
 
-    record = TelegramUpdate(bot_id=bot_row.id, update_id=update_id, status="queued")
+    record = TelegramUpdate(
+        bot_id=bot_row.id,
+        update_id=update_id,
+        status="queued",
+        payload=data,
+    )
     async with SessionLocal() as session:
         session.add(record)
         try:
@@ -627,7 +723,6 @@ async def _schedule_bot_webhook(
             return Response(status_code=200)
         await session.refresh(record)
 
-    background_tasks.add_task(_process_bot_update, bot_row, data, record.id)
     return Response(status_code=200)
 
 
@@ -635,18 +730,17 @@ async def _schedule_bot_webhook(
 async def tenant_webhook(
     bot_id: uuid.UUID,
     request: Request,
-    background_tasks: BackgroundTasks,
 ) -> Response:
     async with SessionLocal() as session:
         bot_row = await get_bot(session, bot_id)
     if not bot_row:
         raise HTTPException(status_code=404, detail="bot not found")
-    return await _schedule_bot_webhook(bot_row, request, background_tasks, check_secret=True)
+    return await _schedule_bot_webhook(bot_row, request, check_secret=True)
 
 
 # ---------- Legacy single-webhook (back-compat) ----------
 @app.post(WEBHOOK_PATH)
-async def legacy_webhook(request: Request, background_tasks: BackgroundTasks) -> Response:
+async def legacy_webhook(request: Request) -> Response:
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not token:
         raise HTTPException(status_code=400, detail="no bot configured")
@@ -662,7 +756,7 @@ async def legacy_webhook(request: Request, background_tasks: BackgroundTasks) ->
         header_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
         if not hmac.compare_digest(header_secret, expected_secret):
             raise HTTPException(status_code=403, detail="bad secret")
-    return await _schedule_bot_webhook(bot_row, request, background_tasks, check_secret=False)
+    return await _schedule_bot_webhook(bot_row, request, check_secret=False)
 
 
 # ---------- Frontend (built React SPA) ----------

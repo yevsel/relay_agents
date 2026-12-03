@@ -48,6 +48,9 @@ COLLECTION_NAME: str = os.getenv("COLLECTION_NAME", "faq_collection")
 
 # How many FAQ chunks to retrieve per query
 RETRIEVAL_K: int = int(os.getenv("RETRIEVAL_K", "4"))
+HYBRID_ALPHA: float = float(os.getenv("HYBRID_ALPHA", "0.5"))
+if not 0.0 <= HYBRID_ALPHA <= 1.0:
+    raise ValueError("HYBRID_ALPHA must be between 0 and 1")
 
 DOCS_DIR: Path = Path(os.getenv("DOCS_DIR", str(ROOT_DIR / "docs")))
 
